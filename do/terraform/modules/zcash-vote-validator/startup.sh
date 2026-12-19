@@ -96,11 +96,18 @@ install_base_packages() {
   # installer. join.sh only installs Caddy when `command -v caddy` fails, and its
   # path adds the cloudsmith apt repo via two curls with no timeout plus a
   # `gpg --dearmor` that prompts if the keyring already exists -- all during the
-  # join, where a stall blocks the operator with apt's output hidden. Debian 13
-  # ships caddy 2.6.2 in main, which is ample for `reverse_proxy` plus ACME, so
-  # installing it up front makes that whole block a no-op.
+  # join, where a stall blocks the operator with apt's output hidden. Installing
+  # it up front makes that whole block a no-op.
   #
-  # For a newer Caddy, trixie-backports has 2.11.x.
+  # It comes from trixie-backports (2.11.x), not main (2.6.2): the X25519MLKEM768
+  # post-quantum hybrid key exchange needs Caddy 2.10+. The DO Debian 13 image
+  # already lists trixie-backports at priority 100, so the /trixie-backports
+  # suffix is what selects it -- for caddy alone; its dependencies still come
+  # from main. The upgrade alone does not enable PQ -- see
+  # stage_caddy_pq_tls_dropin. This only runs once, so a host provisioned before
+  # this change keeps 2.6.2 until someone runs
+  # `apt-get install caddy/trixie-backports` on it by hand.
+  #
   # rsync is not in the Debian cloud image and is not optional here: migrating a
   # validator onto or off this host is an rsync of the data volume, and finding
   # it missing at cutover -- with the daemon already stopped -- is the wrong time
@@ -109,13 +116,14 @@ install_base_packages() {
   # downtime window.
   apt_get install -y \
     ca-certificates \
-    caddy \
     curl \
     htop \
     jq \
     lz4 \
     rsync \
     tmux
+
+  apt_get install -y caddy/trixie-backports
 }
 
 install_tmux_config() {
@@ -693,6 +701,46 @@ write_caddyfile() {
     systemctl reload caddy || systemctl restart caddy
   else
     systemctl enable --now caddy
+  fi
+}
+
+stage_caddy_pq_tls_dropin() {
+  # Debian's caddy build sets tlsmlkem=0 in its DefaultGODEBUG (see
+  # `caddy build-info`), so even the backports 2.11 offers no ML-KEM hybrid
+  # group. GODEBUG at runtime overrides the built-in default and restores
+  # upstream Caddy's X25519MLKEM768.
+  #
+  # Per-boot, not in base provisioning, so an already-provisioned host gets the
+  # drop-in on the next run -- though it is inert on a 2.6.2 caddy; see
+  # install_base_packages. Restart, not reload: GODEBUG is read at process start.
+  # Only on change, so a routine reboot does not bounce caddy an extra time.
+  # A failed restart is logged, not fatal: write_caddyfile runs next, rewrites a
+  # broken Caddyfile and starts caddy itself.
+  local dir="/etc/systemd/system/caddy.service.d"
+  local conf="$dir/pq-tls.conf"
+  local tmp
+
+  tmp="$(mktemp)"
+  cat <<'EOF' > "$tmp"
+# Debian builds caddy with DefaultGODEBUG tlsmlkem=0; re-enable the
+# X25519MLKEM768 post-quantum hybrid key exchange (Go/Caddy upstream default).
+[Service]
+Environment=GODEBUG=tlsmlkem=1
+EOF
+
+  if [ -f "$conf" ] && cmp -s "$tmp" "$conf"; then
+    rm -f "$tmp"
+    return 0
+  fi
+
+  log "Installing caddy drop-in enabling X25519MLKEM768"
+  install -d -m 0755 "$dir"
+  install -m 0644 "$tmp" "$conf"
+  rm -f "$tmp"
+  systemctl daemon-reload
+
+  if systemctl is-active --quiet caddy; then
+    systemctl restart caddy || log "WARNING: caddy failed to restart after the drop-in change"
   fi
 }
 
@@ -2003,6 +2051,7 @@ main() {
   configure_sudoers
   write_svote_env_file
   install_upgrade_staging
+  stage_caddy_pq_tls_dropin
   write_caddyfile
   stage_svoted_hardening_dropin
   stage_cosmovisor_skip_backup_dropin

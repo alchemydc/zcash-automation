@@ -209,8 +209,8 @@ Sanity-check before applying:
     do-run doctl compute image list-distribution | grep -i debian
 
 Debian 13 is required, not preferred: `install_base_packages` installs Caddy
-from Debian main, which ships it from trixie onward. On Debian 12 the bootstrap
-dies.
+from trixie-backports (2.11.x, needed for X25519MLKEM768). On Debian 12 the
+bootstrap dies.
 
 ## Migrating a validator onto this module
 
@@ -224,7 +224,7 @@ It works because everything svoted needs lives on the volume: the wrapper at
 `$SVOTE_HOME/cosmovisor/genesis/bin/svoted`, plus config, keyring and chain data.
 The only thing outside it is `/etc/systemd/system/svoted.service`. Everything
 else the host needs — `/etc/default/svote`, the `svote` CLI,
-`svote-stage-upgrades`, the Caddyfile, both systemd drop-ins — this module writes
+`svote-stage-upgrades`, the Caddyfile, the systemd drop-ins — this module writes
 itself.
 
 The full procedure, including the ordering that makes it safe, is in the
